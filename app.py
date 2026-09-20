@@ -45,7 +45,7 @@ def pobierz_dane_z_bazy():
     kolory = df_planety['kolor'].to_dict()
     rozmiary = df_planety['rozmiar'].to_dict()
     okresy = df_planety['okres'].to_dict()
-    nazwy_gwiazd = df_gwiazdy['nazwa'].to_dict()
+    nazwy_gwiazd = {int(k): v for k, v in df_gwiazdy['nazwa'].to_dict().items()}
 
     konstelacje = {}
     for nazwa, grupa in df_konst.groupby('nazwa'):
@@ -54,11 +54,7 @@ def pobierz_dane_z_bazy():
     return kolory, rozmiary, okresy, nazwy_gwiazd, konstelacje, df_ksiezyce, df_planety
 
 kolor_planet, rozmiar_planet, okres_planet, nazwy_gwiazd, konstelacje, ksiezyce, df_planety = pobierz_dane_z_bazy()
-#wyszukanie lokalizacji
-st.sidebar.header("Twoja lokalizacja")
-location_method = st.sidebar.radio(
-    "Sposób wprowadzenia:", ["Nazwa miasta","Dokładne współrzędne"]
-)
+
 @st.cache_data(ttl=86400)
 def pobierz_współrzędne(miasto):
     url = f"https://geocoding-api.open-meteo.com/v1/search?name={miasto}&count=1&language=pl&format=json"
@@ -72,15 +68,7 @@ def pobierz_współrzędne(miasto):
     except:
         pass
     return 52.1482, 21.0380, "Warszawa"
-if location_method == "Nazwa miasta":
-    wpisane_miasto = st.sidebar.text_input("Wpisz miasto:", "Warszawa")
-    lat, lon , nazwa_miasta = pobierz_współrzędne(wpisane_miasto)
-else:
-    lat = st.sidebar.number_input("Wpisz szerokość geogr.:",min_value= -90.0,max_value=90.0, value= 52.23, format="%.4f")
-    lon = st.sidebar.number_input("Wpisz długość geogr.: ", min_value=-180.0, max_value=180.0, value= 21.01, format="%.4f")
-    nazwa_miasta = f"Współrzędne własne"
 
-st.sidebar.success(f"Aktywna: {nazwa_miasta} (Lat: {lat:.4f}, Lon: {lon:.4f})")
 @st.cache_data(ttl=1800)
 def pobierz_zachmurzenie(lat,lon):
     try:
@@ -89,17 +77,36 @@ def pobierz_zachmurzenie(lat,lon):
         return odpowiedz['current']['cloud_cover']
     except:
         return None
-chmury = pobierz_zachmurzenie(lat, lon)
 
+def modul_gdzie_jestem():
+    with st.container(border=True):
+        st.markdown("### Miejsce obserwacji: ")
+        k1,k2 = st.columns([1,2])
+        with k1:
+            location_method = st.radio("Sposób wprowadzenia:",["Nazwa miasta","Współrzędne"], horizontal=True)
+        with k2:
+            if location_method == "Nazwa miasta":
+                wpisane_miasto = st.text_input("Wpisz miasto", "Warszawa", label_visibility="collapsed")
+                lat,lon, nazwa_miasta = pobierz_współrzędne(wpisane_miasto)
+            else:
+                c_lat, c_lon = st.columns(2)
+                lat = c_lat.number_input("Lat:", min_value=-90.0, max_value=90.0, value=52.23, format="%.4f")
+                lon = c_lon.number_input("Lon:", min_value=-180.0, max_value=180.0, value=21.01, format="%.4f")
+                nazwa_miasta = "Współrzędne własne"
+        chmury = pobierz_zachmurzenie(lat, lon)
+        info_chm = f"{chmury}%" if chmury is not None else "Brak danych"
+
+        st.success(f"**Aktywna:** {nazwa_miasta} (Lat: {lat:.4f}, Lon: {lon:.4f}) | ☁️ Zachmurzenie: {info_chm}")
+        return lat, lon, nazwa_miasta, chmury
 
 
 @st.cache_data
 def zaladuj_gwiazdy():
     with load.open(hipparcos.URL) as f:
         df = hipparcos.load_dataframe(f)
-        jasne_df = df[df['magnitude'] <= 3.5]
+        jasne_df = df[df['magnitude'] <= 5].dropna(subset=['ra_degrees','dec_degrees'])
         return jasne_df
-df_gwiazdy = zaladuj_gwiazdy()
+df_hipparcos = zaladuj_gwiazdy()
 
 @st.cache_resource
 def zaladuj_dane():
@@ -245,8 +252,11 @@ def generuj_widok_planeta(nazwa_planety,klucz_gl_ciala,system_danych, promien_km
     else:
         st.warning("Zaznacz chociaż 1 księzyc")
 
+st.markdown("---")
+lat,lon,nazwa_miasta, chmury = modul_gdzie_jestem()
+st.markdown("---")
 
-tab_3d, tab_2d, tab_2d_gwiazdy, tab_kon ,tab_moon, tab_3d_jupiter = st.tabs(["Układ Słoneczny 3D", "Mapa nieba 2D", "Mapa nieba 2D - Gwiazdy", "Koniunkcja" ,"Księżycowa Strefa" ,"Układ Jowisza 3D"])
+tab_3d, tab_2d, tab_2d_gwiazdy, tab_kon ,tab_moon, tab_3d_jupiter, tab_teleskop = st.tabs(["Układ Słoneczny 3D", "Mapa nieba 2D", "Mapa nieba 2D - Gwiazdy", "Koniunkcja" ,"Księżycowa Strefa" ,"Układ Jowisza 3D", "Poobserwujmy niebo"])
 #3D_układ_słoneczny
 with tab_3d:
     st.subheader("Trójwymiarowy model orbit")
@@ -376,15 +386,15 @@ with tab_2d_gwiazdy:
     longitude = lon
     obs = earth + wgs84.latlon(latidue, longitude)
     fig_2d_gwiazdy = go.Figure()
-    gwiazdy = Star.from_dataframe(df_gwiazdy)
+    gwiazdy = Star.from_dataframe(df_hipparcos)
     astro_gwiazdy = obs.at(t).observe(gwiazdy).apparent()
     alt_g, az_g, dist_g = astro_gwiazdy.altaz()
 
     maska_widocznosci = alt_g.degrees>0
     alt_widoczne = alt_g.degrees[maska_widocznosci]
     az_widoczne = az_g.degrees[maska_widocznosci]
-    mag_widoczne = df_gwiazdy['magnitude'].values[maska_widocznosci]
-    widoczne_hip = df_gwiazdy.index.values[maska_widocznosci]
+    mag_widoczne = df_hipparcos['magnitude'].values[maska_widocznosci]
+    widoczne_hip = df_hipparcos.index.values[maska_widocznosci]
 
     st.markdown("---")
     kol1, kol2, kol3 = st.columns(3)
@@ -431,8 +441,9 @@ with tab_2d_gwiazdy:
             theta_avg = []
 
             for hip in numer_hip:
-                if hip in widoczne_hip:
-                    idx = np.where(widoczne_hip == hip)[0][0]
+                hip_int = int(hip)
+                if hip_int in widoczne_hip:
+                    idx = np.where(widoczne_hip == hip_int)[0][0]
                     r_lin.append(r_gwiazd[idx])
                     theta_lin.append(theta_gwiazd[idx])
                     r_avg.append(r_gwiazd[idx])
@@ -472,51 +483,35 @@ with tab_2d_gwiazdy:
 
     st.markdown('---')
 
-    c1, c2 = st.columns([2,1])
-    with c1:
-        kierunek = st.radio("Gdzie patrzysz?",["Całe niebo","Północ","Wschód","Południe","Zachód","Zenit"], horizontal=True)
-
-    with c2:
-        st.write("")
-        lezak = st.toggle("Oglądam na leżąco(obrót)")
-    r_zakr= [0,90]
-    kat_sekt = None
-
-    if kierunek == "Północ":
-        kat_sekt = [45,135]
-        r_zakr = [30,90]
-    elif kierunek == "Wschód":
-        kat_sekt = [135,225]
-        r_zakr = [30,90]
-    elif kierunek == "Południe":
-        kat_sekt = [225,315]
-        r_zakr = [30,90]
-    elif kierunek == "Zachód":
-        kat_sekt = [315,405]
-        r_zakr = [30,90]
-    elif kierunek == "Zenit":
-        kat_sekt = [0,360]
-        r_zakr = [0,45]
-
-    base_rot = 90
-    if lezak:
-        base_rot = 270
-
     fig_2d_gwiazdy.update_layout(
         dragmode='pan',
         polar=dict(
-            sector = kat_sekt,
-            radialaxis=dict(range=r_zakr, tickvals=[0, 30, 60, 90],ticktext=['90° (Zenit)', '60°', '30°', '0° (Horyzont)'], gridcolor='rgba(255,255,255,0.15)'),
-            angularaxis=dict(direction="counterclockwise", rotation=base_rot, tickvals=[0,45,90,135,180,225, 270, 315],
-                             ticktext=['N','NE','E','SE','S', 'SW', 'W', 'NW'],
-                             gridcolor='rgba(255,255,255,0.15)'),
+            radialaxis=dict(
+                range=[0, 90],
+                tickvals=[0, 30, 60, 90],
+                ticktext=['90° (Zenit)', '60°', '30°', '0° (Horyzont)'],
+                gridcolor='rgba(255,255,255,0.15)'
+            ),
+            angularaxis=dict(
+                direction="clockwise",
+                rotation=90,
+                tickvals=[0, 45, 90, 135, 180, 225, 270, 315],
+                ticktext=['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'],
+                gridcolor='rgba(255,255,255,0.15)'
+            ),
             bgcolor='rgba(0,0,0,0)',
         ),
-        paper_bgcolor='rgba(0,0,0,0)', plot_bgcolor='rgba(0,0,0,0)', font=dict(color='white'), height=700
+        paper_bgcolor='rgba(0,0,0,0)',
+        plot_bgcolor='rgba(0,0,0,0)',
+        font=dict(color='white'),
+        height=700
     )
-    st.plotly_chart(fig_2d_gwiazdy,use_container_width=True, key="wykres_2d_gwiazdy")
+
+    st.plotly_chart(fig_2d_gwiazdy, use_container_width=True, key="wykres_2d_gwiazdy")
+
     st.markdown("---")
     st.markdown("Status konstelacji na niebie")
+
     wid_zestaw = set(int(hip) for hip in widoczne_hip)
     wypisane_kon = set()
     licz_g = 0
@@ -524,9 +519,9 @@ with tab_2d_gwiazdy:
         czysta_nazwa = str(nazwa_kon).strip()
         czy_cala_wid = all(int(hip) in wid_zestaw for hip in numer_hip)
         if czy_cala_wid and czysta_nazwa not in wypisane_kon:
-            sklad_gwiazd= []
+            sklad_gwiazd = []
             for hip in numer_hip:
-                nazwa_g = nazwy_gwiazd.get(hip, f"HIP {hip}")
+                nazwa_g = nazwy_gwiazd.get(int(hip), f"HIP {hip}")
                 sklad_gwiazd.append(f"**{nazwa_g}**")
 
             unikalne_g = list(dict.fromkeys(sklad_gwiazd))
@@ -784,3 +779,65 @@ with tab_3d_jupiter:
         metryki = metryki_baza,
         opis_tekst = dane_jowisz['opis']
     )
+
+with tab_teleskop:
+    def world_drct(az):
+        kierunki= ["Północ (N)", "Północny-Wschód (NE)", "Wschód (E)", "Południowy-Wschód (SE)",
+                    "Południe (S)", "Południowy-Zachód (SW)", "Zachód (W)", "Północny-Zachód (NW)"]
+        return kierunki[int(round(az / 45.0)) % 8]
+    def height_descr(alt):
+        if alt < 0: return "Nie widać"
+        if alt < 20: return "Bardzo nisko"
+        if alt < 45: return "Średnio-nisko"
+        if alt < 70: return "Jest wysoko"
+        else: return "Zenit"
+
+    kol1, kol2 = st.columns([3,1])
+    with kol1:
+        mapa_obiektow = {
+            "Księżyc": planets['moon'],
+            "Wenus": targets['Wenus'],
+            "Mars": targets['Mars'],
+            "Jowisz": targets['Jowisz'],
+            "Saturn": targets['Saturn'],
+            "Uran": targets['Uran']
+        }
+        wybrany_cel = st.selectbox("Wybierz obiekt do odszukania:", list(mapa_obiektow.keys()))
+    with kol2:
+        tryb_nocny = st.toggle("🔴 Tryb nocny", value=False)
+    st.markdown('---')
+    obs_lokal = earth + wgs84.latlon(lat,lon)
+    cel_skyfield = mapa_obiektow[wybrany_cel]
+    astrometric = obs_lokal.at(t).observe(cel_skyfield)
+    alt, az, _ = astrometric.apparent().altaz()
+
+    alt_stopnie = alt.degrees
+    az_stopnie = az.degrees
+
+    kolor_cyf = "#ff3333" if tryb_nocny else "white"
+
+    html_cyf = f"""
+    <div style="display: flex; justify-content: space-around; text-align: center; color: {kolor_cyf}; font-family: 'Space Grotesk', monospace; margin-bottom: 20px;">
+        <div style="background: rgba(255,255,255,0.05); padding: 20px; border-radius: 15px; width: 45%;">
+            <div style="font-size: 20px; text-transform: uppercase; opacity: 0.7;">Wysokość (ALT)</div>
+            <div style="font-size: 80px; font-weight: bold; line-height: 1.2;">{alt_stopnie:.1f}°</div>
+            <div style="font-size: 16px; opacity: 0.7;">{height_descr(alt_stopnie)}</div>
+        </div>
+        <div style="background: rgba(255,255,255,0.05); padding: 20px; border-radius: 15px; width: 45%;">
+            <div style="font-size: 20px; text-transform: uppercase; opacity: 0.7;">Azymut (AZ)</div>
+            <div style="font-size: 80px; font-weight: bold; line-height: 1.2;">{az_stopnie:.1f}°</div>
+            <div style="font-size: 16px; opacity: 0.7;">Kierunek: {world_drct(az_stopnie)}</div>
+        </div>
+    </div>
+    """
+    st.markdown(html_cyf, unsafe_allow_html=True)
+    st.subheader(f"Celujemy w {wybrany_cel}")
+    if alt_stopnie < 0:
+        st.error("Ni ma teraz, weź coś innego wybierz")
+    else:
+        with st.container(border=True):
+            st.markdown(f"""
+            1. **Obrót (Azymut):** Ustaw statyw tak, by tuba patrzyła w kierunku **{world_drct(az_stopnie)}**. Jeśli masz podziałkę, ustaw na niej **{az_stopnie:.0f}°**.
+            2. **Pochylenie (Wysokość):** Podnieś tubę na **{alt_stopnie:.0f}°** w górę od linii horyzontu ({height_descr(alt_stopnie).split('(')[0].strip()[1:]}).
+            3. **Wizjer:** Szukaj bardzo jasnego, nięmrugającego punktu. Użyj szukacza, by zgrać cel dokładnie na środek krzyżyka, po czym spójrz w główny okular.
+            """)
