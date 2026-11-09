@@ -102,7 +102,7 @@ def modul_gdzie_jestem():
 
 @st.cache_data
 def zaladuj_gwiazdy():
-    with load.open(hipparcos.URL) as f:
+    with load.open('hip_main.dat.gz') as f:
         df = hipparcos.load_dataframe(f)
         jasne_df = df[df['magnitude'] <= 5].dropna(subset=['ra_degrees','dec_degrees'])
         return jasne_df
