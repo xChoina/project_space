@@ -7,6 +7,7 @@ import pandas as pd
 import sqlite3
 import json
 
+from datetime import timedelta
 from skyfield.api import load, wgs84, Star
 from skyfield.data import hipparcos
 from skyfield import almanac
@@ -104,8 +105,24 @@ def modul_gdzie_jestem():
 def zaladuj_gwiazdy():
     with load.open("https://web.archive.org/web/20250627160000if_/https://cdsarc.cds.unistra.fr/ftp/cats/I/239/hip_main.dat") as f:
         df = hipparcos.load_dataframe(f)
-        jasne_df = df[df['magnitude'] <= 5].dropna(subset=['ra_degrees','dec_degrees'])
-        return jasne_df
+
+        with open("konstelacje_stellarium.json", encoding="utf-8") as plik:
+            dane = json.load(plik)
+
+        hip_konstelacji = {
+            int(hip)
+            for figura in dane["constellations"]
+            for sciezka in figura["lines"]
+            for hip in sciezka
+            if isinstance(hip, int) and hip > 0
+        }
+
+        jasne_df = df[
+            (df["magnitude"] <= 6.0) |
+            (df.index.isin(hip_konstelacji))
+            ].dropna(subset=["ra_degrees", "dec_degrees"])
+    return jasne_df
+
 df_hipparcos = zaladuj_gwiazdy()
 
 @st.cache_resource
@@ -256,7 +273,380 @@ st.markdown("---")
 lat,lon,nazwa_miasta, chmury = modul_gdzie_jestem()
 st.markdown("---")
 
-tab_3d, tab_2d, tab_2d_gwiazdy, tab_kon ,tab_moon, tab_3d_jupiter, tab_teleskop = st.tabs(["Układ Słoneczny 3D", "Mapa nieba 2D", "Mapa nieba 2D - Gwiazdy", "Koniunkcja" ,"Księżycowa Strefa" ,"Układ Jowisza 3D", "Poobserwujmy niebo"])
+st.markdown("Kosmo Live")
+oswietlenie = almanac.fraction_illuminated(planets, 'moon',t) * 100
+col1, col2,col3 = st.columns(3)
+col1.metric("Lokalizacja: ", nazwa_miasta)
+col2.metric("Zachmurzenie", f"{chmury}%" if chmury is not None else "Brak danych")
+col3.metric("Oswietlenie Księżyca ", f"{oswietlenie:.1f}%")
+st.markdown("---")
+st.markdown("Planety nad horyzontem")
+obserwator = earth + wgs84.latlon(lat,lon)
+pozycje = []
+for nazwa, obiekt in targets.items():
+    if nazwa in ["Ziema", "Pluton"]:
+        continue
+    astrometric = obserwator.at(t).observe(obiekt).apparent()
+    alt, az, _ = astrometric.altaz()
+    if alt.degrees > 0:
+        pozycje.append({
+            "Planeta": nazwa,
+            "Wysokosc": round(alt.degrees, 1),
+            "Azymut": round(az.degrees,1)
+        })
+if pozycje:
+    df_widoczne = pd.DataFrame(pozycje)
+    df_widoczne = df_widoczne.sort_values("Wysokosc", ascending=False)
+    st.dataframe(df_widoczne, hide_index=True,use_container_width=True)
+else:
+    st.info("Nie ma planet")
+tab_3d, tab_2d, tab_2d_gwiazdy, tab_kon ,tab_moon, tab_3d_jupiter, tab_teleskop, tab_dso = st.tabs(["Układ Słoneczny 3D", "Mapa nieba 2D", "Mapa nieba 2D - Gwiazdy", "Koniunkcja" ,"Księżycowa Strefa" ,"Układ Jowisza 3D", "Poobserwujmy niebo","Obiekty Głębokiego Nieba"])
+with tab_dso:
+    st.header("Kosmo Deep Sky")
+    st.write("Galaktyki, mgławice i gromady gwiazd")
+
+    @st.cache_data
+    def pobierz_obiekty_dso():
+        with sqlite3.connect('kosmos.db') as conn:
+            return pd.read_sql_query("""
+                SELECT * FROM ObiektyDSO
+                ORDER BY CAST(SUBSTR(katalog,2) AS INTEGER)""",
+                conn
+            )
+
+
+    df_dso = pobierz_obiekty_dso()
+
+    szukaj = st.text_input(
+        "🔎 Wyszukaj obiekt:",
+        placeholder="Np. M31, M42, Andromeda..."
+    )
+
+    if szukaj.strip():
+        maska = (
+                df_dso["katalog"].str.contains(
+                    szukaj.strip(), case=False, regex=False, na=False
+                )
+                |
+                df_dso["nazwa"].str.contains(
+                    szukaj.strip(), case=False, regex=False, na=False
+                )
+        )
+        wyniki = df_dso[maska]
+    else:
+        wyniki = df_dso
+
+    st.write(f"Znalezione obiekty: {len(wyniki)}")
+
+    st.dataframe(
+        wyniki,
+        hide_index=True,
+        use_container_width=True
+    )
+
+    # ===== KARTA WYBRANEGO OBIEKTU =====
+
+    st.markdown("---")
+    st.subheader("🔭 Szczegóły obiektu")
+
+    if wyniki.empty:
+        st.warning("Nie znaleziono takiego obiektu.")
+    else:
+        etykiety = dict(zip(
+            wyniki["katalog"], wyniki["nazwa"]
+        ))
+
+        wybrany = st.selectbox(
+            "Wybierz obiekt:",
+            wyniki["katalog"].tolist(),
+            format_func=lambda k: f"{k} — {etykiety[k]}"
+        )
+
+        obiekt = wyniki[
+            wyniki["katalog"] == wybrany
+        ].iloc[0]
+
+        st.markdown(
+            f"### {obiekt['katalog']} — {obiekt['nazwa']}"
+        )
+
+        kol1, kol2, kol3 = st.columns(3)
+
+        kol1.metric("Typ obiektu", obiekt["typ"])
+
+        kol2.metric(
+            "Jasność",
+            f"{obiekt['jasnosc_mag']:.1f} mag"
+            if pd.notna(obiekt["jasnosc_mag"])
+            else "Brak danych"
+        )
+
+        kol3.metric(
+            "Rozmiar kątowy",
+            f"{obiekt['rozmiar_arcmin']:.1f}′"
+            if pd.notna(obiekt["rozmiar_arcmin"])
+            else "Brak danych"
+        )
+
+        st.write(
+            f"**Konstelacja:** {obiekt['konstelacja']}"
+        )
+
+        st.write(
+            f"**RA:** {obiekt['ra_hours']:.3f} h | "
+            f"**DEC:** {obiekt['dec_degrees']:.3f}°"
+        )
+
+        # ===== POZYCJA OBIEKTU DSO =====
+
+        st.markdown("### 📍 Położenie na niebie")
+
+        if pd.notna(obiekt["ra_hours"]) and pd.notna(obiekt["dec_degrees"]):
+
+            cel_dso = Star(
+                ra_hours=float(obiekt["ra_hours"]),
+                dec_degrees=float(obiekt["dec_degrees"])
+            )
+
+            obserwator_dso = earth + wgs84.latlon(lat, lon)
+
+            pozycja_dso = obserwator_dso.at(t).observe(
+                cel_dso
+            ).apparent()
+
+            alt_dso, az_dso, _ = pozycja_dso.altaz()
+
+            k1, k2 = st.columns(2)
+
+            k1.metric("Wysokość", f"{alt_dso.degrees:.1f}°")
+            k2.metric("Azymut", f"{az_dso.degrees:.1f}°")
+
+            if alt_dso.degrees <= 0:
+                st.error("🔴 Obiekt znajduje się pod horyzontem.")
+            else:
+                st.success("🟢 Obiekt znajduje się nad horyzontem.")
+
+            # ===== WYKRES WYSOKOŚCI DSO =====
+
+            st.markdown("### 📈 Wysokość obiektu przez 24 godziny")
+
+            # 97 pomiarów co 15 minut
+            daty_utc = [
+                t.utc_datetime() + timedelta(minutes=15 * i)
+                for i in range(97)
+            ]
+
+            czasy_wykres = ts.from_datetimes(daty_utc)
+            obserwacje = obserwator_dso.at(czasy_wykres)
+
+            # Wysokość obiektu
+            alt_w, _, _ = obserwacje.observe(
+                cel_dso
+            ).apparent().altaz()
+
+            # Wysokość Słońca
+            alt_sun_w, _, _ = obserwacje.observe(
+                sun
+            ).apparent().altaz()
+
+            wysokosci = np.asarray(alt_w.degrees)
+
+            # Obiekt nad horyzontem i Słońce poniżej -18°
+            dobra_noc = (
+                (wysokosci > 0) &
+                (alt_sun_w.degrees <= -18)
+            )
+
+            wykres = go.Figure()
+
+            wykres.add_trace(go.Scatter(
+                x=daty_utc,
+                y=wysokosci,
+                mode="lines",
+                name="Wysokość obiektu",
+                line=dict(color="#73AAFF", width=3)
+            ))
+
+            # Zielone punkty: obiekt nad horyzontem
+            # podczas nocy astronomicznej
+            wykres.add_trace(go.Scatter(
+                x=daty_utc,
+                y=np.where(dobra_noc, wysokosci, np.nan),
+                mode="markers",
+                name="Noc astronomiczna",
+                marker=dict(color="#43D9A3", size=7)
+            ))
+
+            wykres.add_hline(
+                y=0,
+                line_dash="dash",
+                line_color="gray"
+            )
+
+            wykres.update_layout(
+                height=420,
+                xaxis_title="Data i godzina (UTC)",
+                yaxis_title="Wysokość nad horyzontem (°)",
+                yaxis=dict(range=[-90, 90]),
+                hovermode="x unified",
+                margin=dict(l=20, r=20, t=20, b=40)
+            )
+
+            st.plotly_chart(
+                wykres,
+                width="stretch",
+                key=f"wykres_dso_{wybrany}"
+            )
+
+            # Najlepszy moment podczas ciemnej nocy
+            if np.any(dobra_noc):
+                indeks = int(np.argmax(
+                    np.where(dobra_noc, wysokosci, -np.inf)
+                ))
+
+                st.success(
+                    f"🔭 Najwyższe położenie podczas "
+                    f"nocy astronomicznej: "
+                    f"{wysokosci[indeks]:.1f}° | "
+                    f"{daty_utc[indeks]:%d.%m %H:%M} UTC"
+                )
+            else:
+                st.info(
+                    "Brak odpowiedniego okna obserwacji "
+                    "w najbliższych 24 godzinach."
+                )
+
+        else:
+            st.warning("Brak współrzędnych astronomicznych.")
+
+
+    # ===== MAPA NIEBA DEEP SKY =====
+
+    st.markdown("---")
+    st.subheader("🌌 Mapa obiektów głębokiego nieba")
+
+    obserwator_mapa = earth + wgs84.latlon(lat, lon)
+    fig_dso = go.Figure()
+
+    # 1. Gwiazdy z katalogu Hipparcos
+    gwiazdy_mapa = Star.from_dataframe(df_hipparcos)
+
+    pozycje_gwiazd = obserwator_mapa.at(t).observe(
+        gwiazdy_mapa
+    ).apparent()
+
+    alt_g, az_g, _ = pozycje_gwiazd.altaz()
+
+    maska_g = alt_g.degrees > 0
+
+    jasnosci = df_hipparcos["magnitude"].fillna(6).to_numpy()
+    rozmiary = np.clip(8 - jasnosci, 2, 9)
+
+    fig_dso.add_trace(go.Scatterpolar(
+        r=90 - alt_g.degrees[maska_g],
+        theta=az_g.degrees[maska_g],
+        mode="markers",
+        marker=dict(
+            size=rozmiary[maska_g],
+            color="white",
+            opacity=0.8
+        ),
+        name="Gwiazdy",
+        hoverinfo="skip"
+    ))
+
+    # 2. Wszystkie obiekty Messiera
+    dso_mapa = df_dso.dropna(
+        subset=["ra_hours", "dec_degrees"]
+    ).copy()
+
+    cele_mapa = Star(
+        ra_hours=dso_mapa["ra_hours"].to_numpy(),
+        dec_degrees=dso_mapa["dec_degrees"].to_numpy()
+    )
+
+    pozycje_dso = obserwator_mapa.at(t).observe(
+        cele_mapa
+    ).apparent()
+
+    alt_m, az_m, _ = pozycje_dso.altaz()
+
+    dso_mapa["alt"] = alt_m.degrees
+    dso_mapa["az"] = az_m.degrees
+
+    # Tylko obiekty nad horyzontem
+    widoczne_dso = dso_mapa[dso_mapa["alt"] > 0]
+
+    fig_dso.add_trace(go.Scatterpolar(
+        r=90 - widoczne_dso["alt"],
+        theta=widoczne_dso["az"],
+        mode="markers",
+        marker=dict(
+            size=10,
+            color="#56C5FF",
+            symbol="diamond"
+        ),
+        name="Obiekty Messiera",
+        text=widoczne_dso["katalog"],
+        hovertemplate="%{text}<extra></extra>"
+    ))
+
+    # 3. Wyróżnienie obiektu z wyszukiwarki
+    if not wyniki.empty:
+        zaznaczony = widoczne_dso[
+            widoczne_dso["katalog"] == wybrany
+        ]
+
+        if not zaznaczony.empty:
+            punkt = zaznaczony.iloc[0]
+
+            fig_dso.add_trace(go.Scatterpolar(
+                r=[90 - punkt["alt"]],
+                theta=[punkt["az"]],
+                mode="markers+text",
+                text=[wybrany],
+                textposition="top center",
+                textfont=dict(color="#FFD166", size=14),
+                marker=dict(
+                    size=18,
+                    color="#FFD166",
+                    symbol="circle-open",
+                    line=dict(width=3)
+                ),
+                showlegend=False,
+                hovertemplate=f"{wybrany}<extra></extra>"
+            ))
+
+    # 4. Wygląd mapy
+    fig_dso.update_layout(
+        polar=dict(
+            radialaxis=dict(
+                range=[0, 90],
+                showticklabels=False,
+                gridcolor="rgba(255,255,255,0.12)"
+            ),
+            angularaxis=dict(
+                direction="clockwise",
+                rotation=90,
+                tickvals=[0, 90, 180, 270],
+                ticktext=["N", "E", "S", "W"],
+                gridcolor="rgba(255,255,255,0.12)"
+            ),
+            bgcolor="#090E1B"
+        ),
+        paper_bgcolor="#090E1B",
+        font=dict(color="white"),
+        height=650,
+        margin=dict(l=30, r=30, t=30, b=30)
+    )
+
+    st.plotly_chart(
+        fig_dso,
+        width="stretch",
+        key="mapa_deep_sky"
+    )
+
+
 #3D_układ_słoneczny
 with tab_3d:
     st.subheader("Trójwymiarowy model orbit")
@@ -433,53 +823,54 @@ with tab_2d_gwiazdy:
         hovertemplate="%{hovertext}<extra></extra>"
 
     ))
-    if pokaz_kon:
-        for nazwa_kon, numer_hip in konstelacje.items():
-            r_lin = []
-            theta_lin = []
-            r_avg = []
-            theta_avg = []
 
-            for hip in numer_hip:
-                hip_int = int(hip)
-                if hip_int in widoczne_hip:
-                    idx = np.where(widoczne_hip == hip_int)[0][0]
-                    r_lin.append(r_gwiazd[idx])
-                    theta_lin.append(theta_gwiazd[idx])
-                    r_avg.append(r_gwiazd[idx])
-                    theta_avg.append(theta_gwiazd[idx])
-                else:
-                    r_lin.append(None)
-                    theta_lin.append(None)
-            if any(x is not None for  x in r_lin):
-                fig_2d_gwiazdy.add_trace(go.Scatterpolar(
-                    r = r_lin,
-                    theta = theta_lin,
-                    mode = 'lines',
-                    line = dict(color='red',width=1.5,dash = 'dot'),
-                    name = nazwa_kon,
-                    hoverinfo='skip'
-            ))
-                if r_avg:
-                    r_array = np.array(r_avg)
-                    theta_rad = np.radians(theta_avg)
-                    x_pkt = r_array * np.cos(theta_rad)
-                    y_pkt = r_array * np.sin(theta_rad)
-                    x_sr = np.mean(x_pkt)
-                    y_sr = np.mean(y_pkt)
-                    r_sr = np.sqrt(x_sr**2 + y_sr**2)
-                    theta_sr = np.degrees(np.arctan2(y_sr,x_sr))
-                    theta_sr = (theta_sr + 360) % 360
-                    r_sr += 6
-                    fig_2d_gwiazdy.add_trace(go.Scatterpolar(
-                        r=[r_sr],
-                        theta=[theta_sr],
-                        mode='text',
-                        text = [f"<b>{nazwa_kon}</b>"],
-                        textfont=dict(color='lightblue',size=13),
-                        showlegend=False,
-                        hoverinfo='skip'
-                    ))
+    # ===== KONSTELACJE ZE STELLARIUM =====
+
+    if pokaz_kon:
+
+        with open("konstelacje_stellarium.json",
+                  encoding="utf-8") as plik:
+            dane_stellarium = json.load(plik)
+
+        figury = dane_stellarium["constellations"]
+
+        # Pozycje widocznych gwiazd według numerów HIP
+        pozycje_hip = {
+            int(hip): (float(r), float(az))
+            for hip, r, az in zip(
+                widoczne_hip, r_gwiazd, theta_gwiazd
+            )
+        }
+
+        r_linie = []
+        az_linie = []
+
+        for figura in figury:
+            for sciezka in figura["lines"]:
+
+                # Rysujemy tylko rzeczywiste połączenia
+                for hip1, hip2 in zip(sciezka, sciezka[1:]):
+
+                    if hip1 in pozycje_hip and hip2 in pozycje_hip:
+
+                        r1, az1 = pozycje_hip[hip1]
+                        r2, az2 = pozycje_hip[hip2]
+
+                        r_linie.extend([r1, r2, None])
+                        az_linie.extend([az1, az2, None])
+
+        fig_2d_gwiazdy.add_trace(go.Scatterpolar(
+            r=r_linie,
+            theta=az_linie,
+            mode="lines",
+            line=dict(
+                color="rgba(100,180,255,0.65)",
+                width=1.5
+            ),
+            connectgaps=False,
+            showlegend=False,
+            hoverinfo="skip"
+        ))
 
     st.markdown('---')
 
